@@ -53,14 +53,13 @@ mas run
 ## How it works
 
 ```mermaid
-flowchart LR
-    B[("Board<br/>SQLite")] -- "atomic claim<br/>+ lease" --> W["Worktree<br/>one per attempt"]
-    W --> A["Worker<br/>any agent CLI or API"]
-    A -- "claims done" --> G{"Gate<br/>re-runs the check"}
-    G -- "passes" --> M["Land declared files<br/>commit on main"]
-    G -- "fails" --> R["Back off,<br/>try a stronger model"]
+flowchart TB
+    B[("Board (SQLite)")] -- "atomic claim + lease" --> A["Worker in its own git worktree<br/>any agent CLI or API"]
+    A -- "claims it is done" --> G{"Gate<br/>re-runs the check"}
+    G -- "passes" --> M["Land<br/>declared files, one commit"]
+    G -- "fails" --> R["Retry<br/>back off, stronger model"]
+    G -- "out of attempts" --> P["Park<br/>evidence kept"]
     R --> B
-    R -- "out of attempts" --> P["Park<br/>with evidence"]
 ```
 
 A worker is a black box. It gets a prompt and an isolated directory, and it exits. Whatever it changed in that directory
