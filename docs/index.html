@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mas: a multi-agent environment</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="mas runs coding agents on a durable board, in isolated git worktrees, behind a gate that re-runs every check. Replay a real run where five things break on purpose.">
+<meta property="og:title" content="mas: a multi-agent environment">
+<meta property="og:description" content="A durable board, isolated git worktrees, a gate that never trusts a worker, and an append-only log. Replay a real run.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://macetenth.github.io/mas/">
+<meta property="og:image" content="https://macetenth.github.io/mas/assets/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffcf1a'/%3E%3Cpath d='M5 9h22M9 9v8h8M17 17v7h8' fill='none' stroke='%23131518' stroke-width='3.5'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800;900&family=Overpass+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;
+  --sign:#ffcf1a;--sign-ink:#131518;
+  --bg:light-dark(#fff,#15171b);--panel:light-dark(#fff,#1c1f25);--ink:light-dark(#131518,#eceef1);--soft:light-dark(#565c66,#a5abb6);
+  --line:light-dark(#d9dce1,#343942);--wash:light-dark(#f3f4f6,#22262d);
+  --run:light-dark(#1257d6,#6ea3ff);--ok:light-dark(#0b7a3e,#45c67c);--bad:light-dark(#cf2318,#ff7164);--wait:light-dark(#b26a00,#ffb638);
+  --sans:Overpass,"Helvetica Neue",Arial,sans-serif;--mono:"Overpass Mono",ui-monospace,Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);overflow-x:clip}
+.band{padding-block:clamp(48px,6vw,88px);padding-inline:max(5vw,16px)}
+.in{max-width:1200px;margin-inline:auto}
+h1,h2,h3,p,ul,ol,figure,dl,dd{margin:0;padding:0}
+h1{font-weight:900;font-size:clamp(38px,6.2vw,76px);line-height:1;letter-spacing:-.025em;max-width:13ch;text-wrap:balance}
+h2{font-weight:800;font-size:clamp(28px,3.6vw,42px);line-height:1.08;letter-spacing:-.015em;max-width:24ch;text-wrap:balance}
+h3{font-weight:800;font-size:19px;line-height:1.25}
+a{color:inherit;text-underline-offset:3px}
+code,pre{font-family:var(--mono);font-size:.9em}
+code{overflow-wrap:anywhere}
+.lede{font-size:clamp(18px,1.6vw,21px);line-height:1.45;max-width:34em;margin-top:14px;color:var(--soft);text-wrap:pretty}
+img{display:block;max-width:100%;height:auto}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:3px solid var(--run);outline-offset:3px}
+
+/* sign band */
+.sign{background:var(--sign);color:var(--sign-ink);padding-block:0 170px}
+.sign :focus-visible{outline-color:var(--sign-ink)}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 26px;padding-block:18px;font-weight:600}
+nav a{text-decoration:none;padding-block:10px}
+nav a:hover{text-decoration:underline}
+nav .name{font-weight:900;font-size:26px;letter-spacing:-.03em;margin-right:auto;line-height:1}
+.top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px 56px;align-items:end;padding-top:clamp(28px,5vw,68px)}
+.top p{font-size:clamp(18px,1.6vw,21px);line-height:1.42;text-wrap:pretty}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:4px 22px 0;border:2px solid var(--sign-ink);border-radius:6px;font-weight:800;text-decoration:none}
+.btn.solid{background:var(--sign-ink);color:var(--sign)}
+.btn:hover{background:#fff;color:var(--sign-ink)}
+
+/* replay */
+.replay{margin-top:-122px;padding-inline:max(5vw,16px)}
+.map{background:var(--panel);border:2px solid var(--sign-ink);border-radius:10px;padding:18px clamp(14px,2vw,26px) 22px}
+:root .map{border-color:light-dark(#131518,#4a505b)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.bar button{min-height:44px;min-width:112px;padding:4px 18px 0;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-weight:800}
+.bar select{font:600 16px var(--sans);min-height:44px;padding:4px 8px 0;border:1.5px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink)}
+.bar input{flex:1 1 220px;height:44px;margin:0;accent-color:var(--ink)}
+.count{display:flex;flex-wrap:wrap;gap:2px 20px;font-weight:600;font-variant-numeric:tabular-nums}
+.count b{font-weight:900}
+.track{position:relative;margin-top:14px}
+.scroller{overflow-x:auto}
+.scroller svg{display:block;width:100%}
+.names{position:absolute;inset:0 auto auto 0;pointer-events:none;z-index:1}
+.names button{position:absolute;left:0;border:0;background:none;padding:0;text-align:left;font:400 14px/1 var(--mono);white-space:nowrap;pointer-events:auto;border-radius:3px}
+.names button:hover{text-decoration:underline}
+.names button[aria-pressed=true]{font-weight:600;background:var(--sign);color:var(--sign-ink);box-shadow:0 0 0 5px var(--sign)}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;margin-top:10px;font-size:15px;color:var(--soft)}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.key svg{flex:none}
+.faults{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px 44px;margin-top:40px;align-items:start}
+.faults ul{list-style:none;border-top:2px solid var(--ink)}
+.faults li button{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);padding:14px 12px 12px}
+.faults li button:hover{background:var(--wash)}
+.faults li button[aria-pressed=true]{background:var(--sign);color:var(--sign-ink);border-color:var(--sign)}
+.faults li p{font-size:16px;line-height:1.45;color:var(--soft)}
+.faults li button[aria-pressed=true] p{color:inherit}
+.log h3{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;border-bottom:2px solid var(--ink);padding-bottom:9px}
+.log h3 code{font-weight:600}
+.log ol{list-style:none;height:560px;overflow-y:auto;font:14px/1.45 var(--mono)}
+.log li{display:grid;grid-template-columns:62px 76px minmax(0,1fr);gap:0 10px;padding:6px 0 4px;border-bottom:1px solid var(--line)}
+.log li>*{overflow-wrap:anywhere}
+.log time{color:var(--soft);font-variant-numeric:tabular-nums}
+.k-rejected,.k-failed,.k-parked,.k-fault_injected{color:var(--bad)}.k-verified,.k-merged,.k-done{color:var(--ok)}.k-requeued,.k-lease_expired{color:var(--wait)}.k-claimed,.k-dispatched{color:var(--run)}
+.k-rejected,.k-verified,.k-parked,.k-done{font-weight:600}
+.note{font-size:15px;color:var(--soft);margin-top:16px;max-width:70em}
+
+/* parts */
+.parts{counter-reset:p;list-style:none;margin-top:38px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:10px solid var(--ink)}
+.parts li{position:relative;padding:30px 22px 0 0}
+.parts li::before{content:"";position:absolute;top:-19px;left:0;width:16px;height:16px;border:6px solid var(--ink);border-radius:50%;background:var(--bg)}
+.parts p{margin-top:6px;font-size:16px;line-height:1.45;color:var(--soft)}
+.parts a{display:inline-block;margin-top:8px;font:600 14px/1.6 var(--mono)}
+
+/* run it */
+.ink{background:#131518;color:#f1f2f4;--soft:#b3b9c3;--line:#3a3f48;--bg:#131518}
+.ink :focus-visible{outline-color:var(--sign)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 48px;margin-top:36px}
+.two p{margin:6px 0 14px;color:var(--soft);font-size:16px}
+.code{position:relative;background:#1f2228;border-radius:8px}
+pre{margin:0;padding:20px 20px 18px;overflow-x:auto;font-size:15px;line-height:1.65;tab-size:2}
+.code button{position:absolute;right:8px;top:8px;min-height:36px;min-width:64px;padding:4px 12px 0;border:0;border-radius:5px;background:var(--sign);color:var(--sign-ink);font-weight:800;font-size:14px}
+.code pre{padding-top:54px}
+pre i{font-style:normal;color:#98a0ad}
+
+/* screens */
+.shots{display:grid;gap:56px;margin-top:40px}
+.shots figure{display:grid;gap:16px}
+.shots a{display:block}
+.shots img{border-radius:8px;width:100%}
+.shots figcaption{max-width:44em;color:var(--soft);font-size:17px}
+.shots figcaption strong{color:var(--ink);display:block;font-size:19px;font-weight:800}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px}
+
+/* workers */
+.wk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:32px 56px;margin-top:34px;align-items:start}
+.wk dl{border-top:2px solid var(--ink)}
+.wk dl div{display:grid;grid-template-columns:92px minmax(0,1fr);gap:12px;border-bottom:1px solid var(--line);padding:11px 0 8px}
+.wk dt{font:600 16px/1.5 var(--mono)}
+.wk dd{font-size:16px;color:var(--soft)}
+.wk .code{color:#f1f2f4}
+
+/* results */
+.res{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:48px 64px;margin-top:40px}
+.res h3+p{color:var(--soft);font-size:16px;margin-top:4px}
+.rows{margin-top:20px;display:grid;gap:18px}
+.row b{font-weight:800}.row span{color:var(--soft)}
+.row .t{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 14px;font-size:16px}
+.row .b{height:20px;margin-top:4px;background:var(--wash);border-radius:3px}
+.row .b i{display:block;height:100%;border-radius:3px;background:var(--soft)}
+.row.hit .b i{background:var(--sign);box-shadow:inset 0 0 0 1.5px light-dark(#131518,transparent)}
+.runs{width:100%;border-collapse:collapse;margin-top:52px;font-size:16px}
+.runs th{text-align:left;font-weight:800;border-bottom:2px solid var(--ink);padding:0 16px 8px 0}
+.runs td{border-bottom:1px solid var(--line);padding:12px 16px 9px 0;vertical-align:top}
+.runs td:first-child{font-weight:600;white-space:nowrap}
+.runs td:last-child{color:var(--soft)}
+
+.more{list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 56px;margin-top:30px;border-top:2px solid var(--sign-ink)}
+.more a{display:block;padding:16px 0 12px;border-bottom:1.5px solid #13151833;text-decoration:none;height:100%}
+.more a:hover strong{text-decoration:underline}
+.more strong{display:block;font-size:20px;font-weight:800}
+footer.sign{padding-block:clamp(48px,6vw,80px) 36px}
+footer small{display:block;margin-top:44px;font-size:15px}
+
+@media(max-width:900px){
+  .top,.faults,.two,.wk,.res,.pair,.more{grid-template-columns:minmax(0,1fr)}
+  .parts{grid-template-columns:minmax(0,1fr);border-top:0;border-left:10px solid var(--ink);gap:26px;margin-left:4px}
+  .parts li{padding:0 0 0 26px}.parts li::before{top:2px;left:-19px}
+  .log ol{height:420px}
+}
+@media(max-width:600px){
+  nav .opt{display:none}
+  .log li{grid-template-columns:54px minmax(0,1fr)}.log li>:last-child{grid-column:1/-1}
+  .runs thead{display:none}.runs tr{display:block;border-bottom:1px solid var(--line);padding:12px 0 9px}.runs td{display:block;border:0;padding:0}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="sign"><div style="padding-inline:max(5vw,16px)"><div class="in">
+  <nav aria-label="Main">
+    <a class="name" href="#top">mas</a>
+    <a class="opt" href="#how">How it works</a>
+    <a class="opt" href="#run">Run it</a>
+    <a class="opt" href="#screens">Screens</a>
+    <a class="opt" href="#results">Results</a>
+    <a href="https://github.com/MaceTenth/mas">GitHub</a>
+  </nav>
+  <div class="top" id="top">
+    <h1>A single agent is a swarm with N = 1.</h1>
+    <div>
+      <p>mas is the infrastructure that turns N into a config value: a durable board, a git worktree per attempt, a gate that re-runs every check, and an append&#8209;only log.</p>
+      <div class="cta"><a class="btn solid" href="#run">Run it locally</a><a class="btn" href="https://github.com/MaceTenth/mas">View the code</a></div>
+    </div>
+  </div>
+</div></div></header>
+
+<main>
+<section class="replay" aria-label="Replay of a real run"><div class="in">
+  <div class="map">
+    <div class="bar">
+      <button id="play" type="button">Replay</button>
+      <label><span hidden>Speed</span><select id="speed" aria-label="Replay speed"><option value="1">Real speed</option><option value="2" selected>2× speed</option><option value="5">5× speed</option></select></label>
+      <input id="seek" type="range" min="1" max="200" value="200" aria-label="Position in the event log">
+      <div class="count" id="count"></div>
+    </div>
+    <div class="track"><div class="names" id="names"></div><div class="scroller" id="scroller"><svg id="svg" role="img" aria-label="Fourteen work items as tracks. Thirteen end in a verified result that lands on main; one is parked after two rejected attempts."></svg></div></div>
+    <div class="key" id="key"></div>
+  </div>
+  <div class="faults">
+    <div>
+      <h2>Five things break here, on purpose</h2>
+      <p class="lede" style="margin-bottom:24px">Each track is one work item and each step is one event on the board. Pick a fault to follow it.</p>
+      <ul id="faults"></ul>
+    </div>
+    <div class="log">
+      <h3><span>Event log</span><code id="logname"></code></h3>
+      <ol id="log" tabindex="0" aria-label="Events for the selected item"></ol>
+    </div>
+  </div>
+  <p class="note">A recording of <code>mas demo run 6</code> from 16 December 2026: 200 events in 21 seconds. The workers are scripted to fail on cue, so it calls no model and costs nothing. The log text is the tool’s own, with local paths shortened.</p>
+</div></section>
+
+<section class="band" id="how"><div class="in">
+  <h2>One item’s path to main</h2>
+  <p class="lede">A worker is a black box. It gets a prompt and a directory, and it exits. Whatever it changed goes to the gate, whatever it says is ignored.</p>
+  <ol class="parts">
+    <li><h3>The board hands it out</h3><p>SQLite, with atomic claims. A lease that stops being renewed expires, and the item reopens.</p><a href="https://github.com/MaceTenth/mas/blob/main/mas/board.py">board.py</a></li>
+    <li><h3>A worktree contains it</h3><p>Every attempt gets a fresh git worktree, so a bad attempt can’t touch main or a neighbour.</p><a href="https://github.com/MaceTenth/mas/blob/main/mas/workspace.py">workspace.py</a></li>
+    <li><h3>A worker tries</h3><p>Claude Code, Codex, an API loop or any headless CLI. Retries move up to a stronger model.</p><a href="https://github.com/MaceTenth/mas/blob/main/mas/workers.py">workers.py</a></li>
+    <li><h3>The gate re-runs the check</h3><p>A shell command, a JSON schema or a person. “Done” counts only when the check passes.</p><a href="https://github.com/MaceTenth/mas/blob/main/mas/verify.py">verify.py</a></li>
+    <li><h3>It lands, or it parks</h3><p>Only declared files merge, as one commit. Out of attempts, it parks with its evidence.</p><a href="https://github.com/MaceTenth/mas/blob/main/mas/orchestrator.py">orchestrator.py</a></li>
+  </ol>
+</div></section>
+
+<section class="band ink" id="run"><div class="in">
+  <h2>Run the recording above yourself</h2>
+  <p class="lede">You need Python 3.11 or newer and git. Demo 6 needs no API key.</p>
+  <div class="two">
+    <div>
+      <h3>Try the recovery demo</h3>
+      <p>It works in <code>~/mas-demo</code>, which each demo run resets.</p>
+      <div class="code"><button type="button">Copy</button><pre>git clone https://github.com/MaceTenth/mas
+cd mas
+python3 -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -e .
+mas demo run 6</pre></div>
+    </div>
+    <div>
+      <h3>Put your own repo on a board</h3>
+      <p>This one uses Claude Code, so have <code>claude</code> installed and logged in.</p>
+      <div class="code"><button type="button">Copy</button><pre>cd my-project
+mas init
+mas add "Fix failing tests in src/lru.py" \
+  --brief "tests/test_lru.py defines correct behaviour" \
+  --check "cmd:python -m pytest tests/test_lru.py -q" \
+  --merge src/lru.py
+mas run --workers claude
+<i># in a second terminal</i>
+mas watch</pre></div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="screens"><div class="in">
+  <h2>Every view is a query over the same log</h2>
+  <p class="lede">So <code>mas watch</code> in another terminal shows exactly what <code>mas run</code> shows, and the history is still there after a crash.</p>
+  <div class="shots">
+    <figure><a href="assets/live-view.png"><img src="assets/live-view.png" width="1922" height="1124" alt="The mas live view in a terminal: run settings on top, a board of 14 items, four workers in flight, and a coloured event log."></a><figcaption><strong>The live view, four workers in flight</strong>Leases count down beside each item, and the heart fills when a heartbeat renews one.</figcaption></figure>
+    <figure><a href="assets/events-rejected.png"><img loading="lazy" src="assets/events-rejected.png" width="1678" height="587" alt="Output of mas events for one item: the worker claims ok, the gate rejects it, the item is requeued and escalated, and the second attempt is verified and landed."></a><figcaption><strong>A confident wrong answer, caught</strong>The worker claimed success. The gate ran the check, rejected it, and sent the retry to the next model up.</figcaption></figure>
+    <div class="pair">
+      <figure><a href="assets/show-parked.png"><img loading="lazy" src="assets/show-parked.png" width="1653" height="953" alt="Output of mas show for a parked item: the check, the verdict, the path of the kept worktree, and the event history."></a><figcaption><strong>A parked item keeps its evidence</strong>The verdict, the full history and the failed worktree, ready for a person to inspect.</figcaption></figure>
+      <figure><a href="assets/live-view-finished.png"><img loading="lazy" src="assets/live-view-finished.png" width="1922" height="1124" alt="The live view at the end of the run: 13 of 14 items verified and one parked."></a><figcaption><strong>The run ends with 13 verified, 1 parked</strong>The item that can’t be fixed is stopped by its breaker, and the rest of the run finishes.</figcaption></figure>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0" id="workers"><div class="in">
+  <h2>Mix any agents on one board</h2>
+  <p class="lede">If a CLI runs without a person, takes a prompt, works in a directory and exits, it can be a worker. The gate, leases and log don’t change.</p>
+  <div class="wk">
+    <dl>
+      <div><dt>claude</dt><dd>Claude Code CLI</dd></div>
+      <div><dt>codex</dt><dd>Codex CLI, in its workspace-write sandbox</dd></div>
+      <div><dt>api</dt><dd>A bare tool loop on the Anthropic API</dd></div>
+      <div><dt>gemini</dt><dd>The same loop on Gemini function calling</dd></div>
+      <div><dt>openai</dt><dd>A Responses API loop, with an optional adviser model</dd></div>
+      <div><dt>presets</dt><dd>hermes, gemini, opencode and aider, added with <code>mas harnesses add</code></dd></div>
+    </dl>
+    <div class="code"><button type="button">Copy</button><pre>{
+  "harnesses": {
+    "mybot": {
+      "cmd": ["mybot", "--headless",
+              "--prompt", "{prompt}",
+              "--model", "{model}"],
+      "prompt_via": "arg",
+      "summary": "stdout_tail",
+      "activity": "lines"
+    }
+  },
+  "models": { "mybot": ["small-model", "big-model"] }
+}</pre></div>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0" id="results"><div class="in">
+  <h2>What we measured, including where a team lost</h2>
+  <p class="lede">Each comparison is one run on one fixed task. They show what happened, not a general ranking of models.</p>
+  <div class="res">
+    <div>
+      <h3>One agent beat the team on a task that fits one window</h3>
+      <p>Minutes to finish the same spec. Splitting work pays only when it breaks a limit.</p>
+      <div class="rows" id="r1"></div>
+    </div>
+    <div>
+      <h3>A small model with the right context matched the adviser setup</h3>
+      <p>Checks passed out of 50 on an authorization engine.</p>
+      <div class="rows" id="r2"></div>
+    </div>
+  </div>
+  <table class="runs">
+    <thead><tr><th>Demo</th><th>Setup</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>1. One fleet</td><td>4 Claude workers fix 8 buggy modules</td><td>8 of 8 verified in 2m24s for about $0.78</td></tr>
+      <tr><td>2. Mixed fleet</td><td>Claude and Codex share one repo</td><td>8 of 8 on the first attempt in 81 seconds</td></tr>
+      <tr><td>3. Debate or vote</td><td>8 reviewers on a PR with a planted bug</td><td>All 4 Claude reviewers found it. Codex’s backend was down, so its 4 votes parked and the run went on</td></tr>
+      <tr><td>4. Many eyes</td><td>8 reviewers on a PR with 4 planted bugs</td><td>Every reviewer found all 4, and half also found a real bug nobody planted</td></tr>
+      <tr><td>6. Recovery</td><td>Scripted workers that fail on cue</td><td>18 of 18 recovery patterns shown in about 21 seconds, at no API cost</td></tr>
+    </tbody>
+  </table>
+</div></section>
+</main>
+
+<footer class="sign"><div style="padding-inline:max(5vw,16px)"><div class="in">
+  <h2>Read further</h2>
+  <ul class="more">
+    <li><a href="https://github.com/MaceTenth/mas#readme"><strong>README</strong>Install, commands, workers and reliability behaviour</a></li>
+    <li><a href="https://github.com/MaceTenth/mas/blob/main/FINDINGS.md"><strong>Findings</strong>Every experiment, its numbers and what changed our minds</a></li>
+    <li><a href="https://github.com/MaceTenth/mas/blob/main/docs/journey-trip.md"><strong>One goal, end to end</strong>A trip plan followed from a single sentence to landed files</a></li>
+    <li><a href="https://github.com/MaceTenth/mas/tree/main/bench/harness"><strong>Benchmark harness</strong>The code behind the single-agent and swarm rounds</a></li>
+  </ul>
+  <small>mas is built by <a href="https://github.com/MaceTenth">MaceTenth</a>.</small>
+</div></div></footer>
+
+<script src="assets/replay.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id), {items,events}=REPLAY, N=events.length, NS='http://www.w3.org/2000/svg';
+const FAULTS=[
+  ['recover-gate-retry','A worker is sure of a wrong answer','The gate re-runs the check and rejects it. The retry goes to a stronger model.'],
+  ['recover-worker-crash','A worker process crashes','The attempt is rejected, backs off, and starts again in a fresh worktree.'],
+  ['recover-timeout-recovery','A worker hangs','Its 4-second budget runs out, the process is killed, and the next attempt finishes.'],
+  ['crash-resume','The orchestrator dies mid-task','Nobody renews the lease, so it expires and another worker picks the item up.'],
+  ['recover-permanent-failure','Nothing can fix this one','Two attempts fail, the breaker opens, and the item parks for a person.']];
+const short=id=>id.replace(/^recover-/,'');
+let pos=N, sel=FAULTS[0][0], playing=0, wide=true, X=()=>0, W=0, H=0;
+
+// geometry of every track, straight from the event list
+const tracks=items.map(it=>{
+  const ev=events.filter(e=>e[2]===it.id), seg=[], dot=[]; let from=ev[0][0], mode='open';
+  for(const [s,,,k,,,n] of ev){
+    const to=(m)=>{ if(s>from) seg.push([from,s,mode]); from=s; mode=m; };
+    if(k==='claimed') to('run');
+    else if(k==='fault_injected'){ to('wait'); dot.push([s,'bad']); }
+    else if(k==='lease_expired') to('open');
+    else if(k==='gate'){ dot.push([s,'gate']); }
+    else if(k==='rejected'){ to('bad'); dot.push([s,'bad']); }
+    else if(k==='requeued') to('wait');
+    else if(k==='verified'){ to('ok'); }
+    else if(k==='merged'){ to('ok'); dot.push([s,n?'land':'same']); from=s; mode='none'; }
+    else if(k==='parked'){ to('none'); dot.push([s,'park']); }
+  }
+  return {id:it.id,seg:seg.filter(g=>g[2]!=='none'),dot};
+});
+const COL={open:'var(--line)',run:'var(--run)',wait:'var(--wait)',bad:'var(--bad)',ok:'var(--ok)'};
+const seg=(a,b,y,m)=>`<path d="M${a} ${y}H${b}" stroke="${COL[m]}" stroke-width="${m==='open'?2:m==='wait'?4:8}" ${m==='wait'?'stroke-dasharray="5 4"':''}/>`;
+const dot=(x,y,t)=>t==='gate'?`<circle cx="${x}" cy="${y}" r="5" fill="var(--panel)" stroke="var(--ink)" stroke-width="2.5"/>`
+  :t==='land'||t==='same'?`<circle cx="${x}" cy="${y}" r="7" fill="var(--ok)"/>`
+  :t==='park'?`<path d="M${x+6} ${y-9}v18" stroke="var(--bad)" stroke-width="7"/>`
+  :`<path d="M${x-5} ${y-5}l10 10m0-10l-10 10" stroke="var(--panel)" stroke-width="7"/><path d="M${x-5} ${y-5}l10 10m0-10l-10 10" stroke="var(--bad)" stroke-width="3.5"/>`;
+
+function draw(){
+  const box=$('scroller').clientWidth; wide=box>=820; W=Math.max(box,680);
+  const L=wide?200:8, row=wide?27:46, top=wide?46:62, M=wide?22:38; H=top+tracks.length*row+8;
+  X=s=>L+(s-1)/(N-1)*(W-L-18);
+  const Y=i=>top+i*row+(wide?row/2:row-10);
+  let lanes='',ghost='',main='';
+  tracks.forEach((t,i)=>{
+    const y=Y(i), dim=sel&&t.id!==sel?.6:1; let g='';
+    t.seg.forEach(([a,b,m])=>g+=seg(X(a),X(b),y,m));
+    t.dot.forEach(([s,k])=>{ if(k==='land'){ main+=`<path d="M${X(s)} ${M}V${y}" stroke="var(--ok)" stroke-width="1.5" opacity="${t.id===sel?1:.3}"/>`; } });
+    t.dot.forEach(([s,k])=>g+=dot(X(s),y,k));
+    lanes+=`<g opacity="${dim}">${g}</g>`;
+    ghost+=`<path d="M${X(t.seg[0][0])} ${y}H${X(N)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="1 5"/>`;
+  });
+  let commits='';
+  tracks.forEach(t=>t.dot.forEach(([s,k])=>{ if(k==='land') commits+=`<circle cx="${X(s)}" cy="${M}" r="5.5" fill="var(--panel)" stroke="var(--ink)" stroke-width="3"/>`; }));
+  const svg=$('svg'); svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.style.width=W+'px'; svg.style.height=H+'px';
+  svg.innerHTML=`<defs><clipPath id="clip"><rect id="cr" x="0" y="0" width="${W}" height="${H}"/></clipPath></defs>
+    <path d="M${L} ${M}H${W-6}" stroke="var(--line)" stroke-width="10"/>${ghost}
+    <g clip-path="url(#clip)" fill="none">${main}<path d="M${L} ${M}H${W-6}" stroke="var(--ink)" stroke-width="10"/>${commits}${lanes}</g>
+    <path id="head" d="M0 ${M-16}V${H}" stroke="var(--ink)" stroke-width="2"/>`;
+  $('names').innerHTML=`<span style="position:absolute;left:0;top:${wide?13:6}px;font:800 17px/1 var(--sans)">main</span>`+tracks.map((t,i)=>{
+    const y=wide?Y(i)-7:Y(i)-27; return `<button type="button" data-id="${t.id}" aria-pressed="${t.id===sel}" style="top:${y}px">${short(t.id)}</button>`}).join('');
+  paint();
+}
+function paint(){
+  const s=Math.max(1,Math.min(N,pos)), x=X(s), cur=Math.floor(s+1e-6), end=cur>=N;
+  $('cr').setAttribute('width',end?W:x+1); $('head').setAttribute('transform',`translate(${x} 0)`); $('head').style.display=end?'none':'';
+  const st={}; let att=0;
+  for(let i=0;i<cur;i++){ const [, ,id,k]=events[i]; if(k==='claimed'){st[id]='run';att++} else if(k==='done')st[id]='done'; else if(k==='parked')st[id]='park'; else if(k==='requeued'||k==='lease_expired')st[id]='open'; }
+  const c=v=>Object.values(st).filter(q=>q===v).length;
+  $('count').innerHTML=`<span><b>${c('done')}</b> verified</span><span><b>${c('run')}</b> running</span><span><b>${c('park')}</b> parked</span><span><b>${att}</b> attempts</span><span><b>${events[cur-1][1].toFixed(1)}</b> s</span>`;
+  $('seek').value=cur;
+  const ol=$('log'), rows=ol.children; let last=null;
+  for(const li of rows){ const on=+li.dataset.s<=cur; li.style.opacity=on?1:.25; if(on) last=li; }
+  if(playing&&last) ol.scrollTop=Math.max(0,last.offsetTop-ol.offsetTop-ol.clientHeight+70);
+  if(playing&&W>$('scroller').clientWidth) $('scroller').scrollLeft=x-$('scroller').clientWidth*.6;
+}
+function pick(id){
+  sel=id; $('logname').textContent=short(id);
+  $('log').replaceChildren(...events.filter(e=>e[2]===id).map(e=>{
+    const li=document.createElement('li'); li.dataset.s=e[0]; li.className='k-'+e[3];
+    const t=document.createElement('time'); t.textContent=e[1].toFixed(2)+'s';
+    const l=document.createElement('span'); l.textContent=e[4];
+    const d=document.createElement('span'); d.textContent=e[5].replace(/\s*⏎\s*$/,''); li.append(t,l,d); return li; }));
+  $('log').scrollTop=0;
+  for(const b of document.querySelectorAll('#faults button')) b.setAttribute('aria-pressed',b.dataset.id===id);
+  draw();
+}
+// playback follows the recorded clock, the axis is the log position
+const seqAt=t=>{ let i=0; while(i<N-1&&events[i+1][1]<=t) i++; if(i>=N-1) return N; const a=events[i][1],b=events[i+1][1]; return events[i][0]+(b>a?(t-a)/(b-a)*.999:0); };
+let clock=0, before=0;
+function tick(now){ if(!playing) return; clock+=(now-before)/1000*+$('speed').value; before=now; pos=seqAt(clock);
+  if(clock>=events[N-1][1]){ pos=N; stop(); } paint(); if(playing) playing=requestAnimationFrame(tick); }
+function stop(){ cancelAnimationFrame(playing); playing=0; $('play').textContent=pos>=N?'Replay':'Continue'; }
+$('play').onclick=()=>{ if(playing) return stop(); if(pos>=N){ pos=1; clock=0; } else clock=events[Math.floor(pos)-1][1]; $('play').textContent='Pause'; before=performance.now(); playing=requestAnimationFrame(tick); };
+$('seek').oninput=e=>{ pos=+e.target.value; stop(); paint(); };
+$('names').onclick=e=>{ const b=e.target.closest('button'); if(b){ const id=b.dataset.id; pick(id); $('names').querySelector(`[data-id="${id}"]`).focus({preventScroll:true}); } };
+$('faults').innerHTML=FAULTS.map(([id,h,p])=>`<li><button type="button" data-id="${id}" aria-pressed="false"><h3>${h}</h3><p>${p}</p></button></li>`).join('');
+$('faults').onclick=e=>{ const b=e.target.closest('button'); if(b) pick(b.dataset.id); };
+const k=(m,t)=>`<span><svg width="34" height="18" viewBox="0 0 34 18" fill="none" aria-hidden="true">${m}</svg>${t}</span>`;
+$('key').innerHTML=k(seg(0,34,9,'run'),'worker running')+k(dot(17,9,'gate'),'gate runs the check')+k(dot(17,9,'bad'),'rejected or failed')+k(seg(0,34,9,'wait'),'waiting to retry')+k(dot(17,9,'land'),'verified and landed')+k(dot(11,9,'park'),'parked');
+const bar=(hit,name,fig,w,sub)=>`<div class="row${hit?' hit':''}"><div class="t"><b>${name}</b><span>${fig}</span></div><div class="b"><i style="width:${w}%"></i></div></div>`;
+$('r1').innerHTML=bar(1,'One Sonnet','6 min, $1.69, 44 of 44 checks',6/64*100)+bar(0,'One Haiku','5 min, $0.33, 43 of 44 checks',5/64*100)+bar(0,'Planner plus doers','64 min, $9.82, 42 of 44 checks',100);
+$('r2').innerHTML=bar(1,'Mini with the context given directly','50 of 50, $0.04',100)+bar(0,'Mini advised by GPT-5.5','50 of 50, $0.08',100)+bar(0,'GPT-5.5 alone','48 of 50, $0.47',96)+bar(0,'Mini alone','20 of 50',40);
+for(const b of document.querySelectorAll('.code button')) b.onclick=async()=>{ const p=b.nextElementSibling; try{ await navigator.clipboard.writeText(p.textContent); b.textContent='Copied'; }catch{ getSelection().selectAllChildren(p); b.textContent='Selected'; } setTimeout(()=>b.textContent='Copy',1600); };
+pick(sel);
+const ro=new ResizeObserver(draw); ro.observe($('scroller'));
+}
+</script>
+</body>
+</html>

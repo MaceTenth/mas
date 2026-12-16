@@ -1,197 +1,181 @@
-# mas — a multi-agent environment
+# mas: a multi-agent environment
 
-> A single agent is a swarm with N = 1. You never choose whether to build the MAS — only N.
+> A single agent is a swarm with N = 1. You never choose whether to build the MAS, only N.
 
-`mas` is the environment from the lecture, as a CLI: a **durable board** with atomic
-claims and expiring leases, **git-worktree compartments**, interchangeable **workers**
-(Claude Code, Codex, Anthropic/Gemini/OpenAI API loops, or any headless CLI — alone or as a mixed fleet),
-a **verification gate** that never trusts a worker's "done", a **restartable orchestrator** with
-backoff, model escalation and a circuit breaker, and an **append-only event log** with
-views for humans.
+`mas` runs coding agents the way you would run any unreliable worker: from a durable queue, in isolation, with every
+result checked by something other than the worker. Claude Code, Codex, an API loop or any headless CLI can take an item.
+Nothing reaches `main` until its check passes.
 
-```
-pip install -e .            # in the project venv
-mas demo list               # the demos and what each one shows
-mas demo run 1              # one fleet: 4 Claude workers on 8 items (resets ~/mas-demo, no flags needed)
-mas demo run 2              # mixed fleet: Claude + Codex on the same repo, 4 items each
-mas demo run 3              # debate or vote: no tests — 8 independent reviewers vote on a PR, one adjudicator debates, a script tallies
-mas demo run 4              # many eyes: a harder PR with 4 planted bugs — one reviewer vs majority vs union vs debate
-mas demo run 4 --fleet claude   # same, on haiku/sonnet alternating when Codex is unavailable
-mas demo run 5              # advice as context: Mini alone vs GPT-5.5 alone vs Mini + a mandatory private-context adviser
-mas demo run 6              # chaos recovery: dead lease, bad output, crash, timeout, retries, breaker, evidence report
-mas watch                   # from a second terminal, inside ~/mas-demo
-```
+**[See a real run replayed in your browser →](https://macetenth.github.io/mas/)**
 
-Demo runs reset their destination. If `~/mas-demo` contains a different layout such as Demo 5's multi-variant results,
-preserve it with `--dir ~/mas-demo-6`, or explicitly replace it with `--force`.
+![The mas live view during demo 6: a board of 14 items, workers in flight, and the event log as it happens](docs/assets/live-view.gif)
 
-Each demo writes every flag it needs into the project's `.mas/config.json`, so inside the demo
-directory a plain `mas run` (after a Ctrl-C, say) continues with the same settings. Your own
-project: `mas init`, `mas add …` or `mas plan "goal"` or `mas import-issues owner/repo`, then `mas run`.
+<sub>`mas demo run 6`, recorded at real speed. A dead orchestrator, a lying worker, a crash, a hang and an unfixable item, in 21 seconds and with no API calls.</sub>
 
-## The live view
+**Contents:** [Quick start](#quick-start) · [How it works](#how-it-works) · [What you see](#what-you-see) · [Your own tasks](#your-own-tasks) · [Workers](#workers) · [Demos](#demos) · [Reliability](#reliability) · [Results](#results) · [Repository](#repository)
 
-`mas run` in a terminal draws a live dashboard (8 fps) — a materialized view over the
-board's append-only event log, so `mas watch` shows exactly the same thing from any other
-process sharing the board:
+## Quick start
 
-- **header** — the whole configuration: workers, concurrency, lease, heartbeat, turn budget,
-  timeout, backoff curve, breaker threshold, escalation tiers per worker
-- **progress** — verified / running / parked, attempts, turns, cost, elapsed
-- **board** — one row per item: spinner while leased, `⏳ backoff 12s`, `⛔ parked`, attempt
-  `2/3`, the worker+model, the lease countdown with a ♥ that lights on every heartbeat, and
-  what the worker is doing right now (its latest tool call)
-- **workers in flight** — per live worker: item, model, current tool call, elapsed, tool calls so far
-- **event log** — every board write as it happens, colored by subsystem: `＋ added`, `🔒 claimed`,
-  `🧱 worktree ready`, `🚀 dispatched (⬆ escalated)`, `⚙ Edit src/lru.py`, `🤖 worker finished`,
-  `🛡 gate running`, `✅ VERIFIED` / `❌ REJECTED — worker claimed success`, `📦 landed · commit`,
-  `🏁 DONE`, `↻ requeued · backoff 6.4s · next: sonnet`, `⛔ PARKED — circuit breaker open`,
-  `⏰ lease expired`, `↩ lease handed back`, `💡 lesson`
-
-Worker activity comes from `claude -p --output-format stream-json` (and `codex exec --json`),
-so you see each tool call the moment it happens. Not a TTY (CI, `| tee`, tests) → `--plain`
-line logs automatically; `--quiet` hides the tool-call lines. `mas status`, `mas events`,
-`mas show`, `mas dashboard` use the same colors.
-
-## The five boxes → files
-
-| box | file | tools it implements |
-|---|---|---|
-| board | `mas/board.py` | queue + atomic claim + leases + breaker + append-only log (3 · 4 · 6 · 9) |
-| compartments / store | `mas/workspace.py` | worktree per attempt, idempotent merge, commit (1 · 2 · 4) |
-| workers | `mas/workers.py` | `claude -p`, `codex exec`, API loop — same contract (2) |
-| gate | `mas/verify.py` | `cmd:` / `schema:` / `human` / `none` (8) |
-| orchestrator | `mas/orchestrator.py` | budgets, backoff, escalation, breaker, restart-from-board (5 · 6 · 7) |
-| views | `mas/views.py` | status, show, dashboard, events, lessons (9) |
-| decomposer | `mas/plan.py` | goal → validated items via `claude -p --json-schema` (1) |
-| GitHub layer | `mas/github.py` | issues → items; verdicts → close/comment |
-
-## Plugging in any harness
-
-`mas` never integrates with a harness's internals. A worker is a black box: it gets a **prompt**
-(the brief plus the check that will be run) and an **isolated directory**, it exits, and whatever it
-changed in that directory is the result. The gate re-runs the check, so nothing a worker says is
-trusted. That is the whole contract (`workers.py`):
-
-```
-run(prompt, cwd, model, max_turns, timeout_s, on_activity) -> WorkerResult
-```
-
-So any CLI agent qualifies if it (1) runs non-interactively, (2) accepts a prompt, (3) works in a given
-directory, (4) exits. Describe it in `.mas/config.json` — no code:
-
-```
-mas harnesses                 # built-ins, configured harnesses, presets
-mas harnesses add hermes      # preset → .mas/config.json   (also: gemini, opencode, aider)
-mas run --workers claude,codex,hermes
-```
-
-```json
-"harnesses": {
-  "mybot": { "cmd": ["mybot", "--headless", "--prompt", "{prompt}", "--model", "{model}"],
-             "prompt_via": "arg", "summary": "stdout_tail", "activity": "lines" } },
-"models":    { "mybot": ["small-model", "big-model"] }
-```
-
-Placeholders: `{prompt}` `{prompt_file}` `{cwd}` `{model}` `{max_turns}` `{out_file}`. The prompt can go
-in as an argument, on stdin, or as a file; the summary comes from the stdout tail or a file the harness
-writes; `activity` turns its stdout (or a field of its JSONL events) into live tool-call lines in the
-view. Model tiers per kind give escalation on retry, `worker_pref` pins an item to a kind, and the
-gate, leases, breaker, worktrees and event log are identical for every kind — that is what makes the
-harness a config value rather than an architecture decision.
-
-What else is pluggable: the **board** is an interface (claim · heartbeat · complete · fail · expire ·
-log) with SQLite as the reference implementation and GitHub Issues as a mirror; the **gate** is a shell
-command or schema; the **store** is a git worktree per attempt; the **views** are queries over the log.
-
-## Demo 5: advice as private context
-
-Demo 5 tests whether a stronger model can improve a fast executor by changing its context without taking over
-its work. It runs the same temporal authorization-engine task in four fresh repositories:
-
-1. `gpt-5.4-mini-2026-03-17` alone
-2. the same Mini executor with the private packet placed directly in its task context
-3. the same Mini executor with a mandatory read-only consultation from `gpt-5.5-2026-04-23`
-4. `gpt-5.5-2026-04-23` alone
-
-Only the executor receives repository write and check tools. The advised executor must inspect the task and consult
-before its first edit: the harness rejects `edit_file`, `write_file`, and `done` until a consultation succeeds. The
-adviser receives the task, selected repository snapshots, and the organization-private Cerulean-7 conflict profile,
-then returns text advice. The direct-context arm receives the identical packet in Mini's initial API input, without
-an adviser tool. The profile is never copied into an executor repository, and the other solo conditions do not receive
-it. The adviser cannot edit files or declare the item complete.
-
-Mini uses medium reasoning in all three Mini variants; GPT-5.5 uses high reasoning as adviser and alone. All variants have
-one attempt, one worker slot, the same 24-turn executor budget, and the same external 50-case quality oracle. The
-oracle reports 30 public-contract cases and 20 private-profile cases separately without leaking expected values to
-the worker. At the end `~/mas-demo/comparison.md` reports quality by section, board status, wall time, tokens,
-estimated API cost, executor turns, successful/attempted adviser calls, and per-role accounting.
+You need Python 3.11+ and git. Install from a clone:
 
 ```bash
-export OPENAI_API_KEY=...       # use a live key from your environment; never commit it
-mas demo run 5
-# faster iteration:
-mas demo run 5 --variants small-alone,small-direct-context,advised
+git clone https://github.com/MaceTenth/mas && cd mas
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .
 ```
 
-The direct-context arm is the retrieval control: comparing it with the advised arm asks whether the adviser adds useful
-reasoning beyond merely delivering the missing packet. This is still one fixed task; repeat across seeds and tasks before
-claiming a general adviser advantage.
-
-In the first four-arm run, direct-context Mini and advised Mini both scored 50/50. Direct context took 60.1 seconds and
-$0.0407; advice took 69.1 seconds and $0.0757. Mini alone scored 20/50, while GPT-5.5 alone scored 48/50 in 111.2 seconds
-for $0.4744. On this task, the measured gain came from routing the missing context; the extra adviser reasoning added no
-quality over giving Mini the same packet directly.
-
-## Demo 6: recovery under intentional failure
-
-Demo 6 is a deterministic, zero-API-cost chaos run. Its workers are ordinary headless subprocess harnesses, but they
-fail on cue so the outcome does not depend on hoping a model behaves badly. The first verified item writes `PLAN.json`;
-MAS validates it, rejects one malformed generated entry, and dynamically adds the recovery graph to the board.
-
-The run injects a dead orchestrator lease with partial work, a worker that confidently writes the wrong answer, a
-non-zero process exit, a worker that exceeds its time budget, and an irrecoverable item. In parallel, a healthy worker
-runs longer than its two-second lease while heartbeats renew ownership. The environment then demonstrates:
-
-- lease expiry and restart from durable SQLite state;
-- fresh worktree compartments, retry backoff, and escalation from `fast-agent` to `recovery-agent`;
-- independent command/schema gates that reject false success;
-- serialized, scoped, and idempotent landing on the shared Git main branch;
-- dependencies, `deps=settled`, a circuit breaker with its failed compartment retained, and a run-last observer;
-- durable lesson transfer, mixed harnesses, atomic claims, and the append-only WAL event log.
-
-The observer derives `result/recovery.md` and `result/recovery.json` from the database and filesystem evidence. One item
-finishes parked by design: recovery means bounding an irrecoverable fault and allowing explicitly settled dependents to
-continue, not relabeling every failure as success. The report explicitly maps its evidence back to all nine tools in the
-lecture: bounded contexts, bulkheads, the queue, idempotency/leases, timeouts/retries/backoff, the breaker, restart from
-the board, verification gates, and event-sourced views.
+**Watch it recover from failure.** No API key or agent CLI needed:
 
 ```bash
 mas demo run 6
-less ~/mas-demo/result/recovery.md
-sqlite3 ~/mas-demo/.mas/board.db \
-  "select seq,item_id,kind,data from events order by seq"
 ```
 
-## Items that spawn items
-
-An item whose `meta.spawn` names a JSON file it landed (a planner's `PLAN.json`, a reviewer's
-`REVIEW.json`) puts that file's entries on the board when it finishes — before it is marked done, so a
-`run_last` scorer cannot slip in between. Entries need `title`, `brief`, `check`; `id`, `merge_paths`,
-`worker`, `model`, `depends_on` (by raw id, prefixed id, or title) are optional and `defaults` fill the
-rest. Templates under `after` are added with `depends_on` = the whole batch, which is how a review
-follows the doers and a final review follows the fixes. Bad entries are skipped and logged; nothing a
-model writes is trusted past the schema. A `run_last` item (a deterministic scorer, say) is claimable only when everything else has settled.
-
-## Your own task, from the CLI
-
-Nothing in the demos is special: they only call the board API. The same shapes are available
-from the command line. Demo 4 ("many eyes") written by hand:
+**Watch real agents.** This needs the `claude` CLI, logged in, and cost about $0.78 when we ran it:
 
 ```bash
-cd my-project && mas init
-mas harnesses add codex                 # optional: any extra harness
+mas demo run 1
+```
 
+Demos work in `~/mas-demo` and reset it on every run. To follow along from a second terminal, `cd ~/mas-demo && mas watch`.
+
+**Use it on your own repo:**
+
+```bash
+cd my-project
+mas init
+mas add "Fix failing tests in src/lru.py" \
+  --brief "Tests in tests/test_lru.py define correct LRU behaviour" \
+  --check "cmd:python -m pytest tests/test_lru.py -q" \
+  --merge src/lru.py
+mas run
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+    B[("Board<br/>SQLite")] -- "atomic claim<br/>+ lease" --> W["Worktree<br/>one per attempt"]
+    W --> A["Worker<br/>any agent CLI or API"]
+    A -- "claims done" --> G{"Gate<br/>re-runs the check"}
+    G -- "passes" --> M["Land declared files<br/>commit on main"]
+    G -- "fails" --> R["Back off,<br/>try a stronger model"]
+    R --> B
+    R -- "out of attempts" --> P["Park<br/>with evidence"]
+```
+
+A worker is a black box. It gets a prompt and an isolated directory, and it exits. Whatever it changed in that directory
+is the result; whatever it *says* is ignored. Every step is written to an append-only event log, and every view is a query
+over that log.
+
+| Part | File | What it does |
+|---|---|---|
+| Board | [`mas/board.py`](mas/board.py) | Queue, atomic claims, leases, circuit breaker, append-only log |
+| Compartments | [`mas/workspace.py`](mas/workspace.py) | A git worktree per attempt, idempotent merge, commit |
+| Workers | [`mas/workers.py`](mas/workers.py) | Claude Code, Codex, API loops and configured CLIs behind one contract |
+| Gate | [`mas/verify.py`](mas/verify.py) | `cmd:`, `schema:`, `human` or `none` |
+| Orchestrator | [`mas/orchestrator.py`](mas/orchestrator.py) | Budgets, backoff, escalation, breaker, restart from the board |
+| Views | [`mas/ui.py`](mas/ui.py), [`mas/views.py`](mas/views.py) | Live view, status, show, dashboard, events, lessons |
+| Planner | [`mas/plan.py`](mas/plan.py) | A goal → validated items |
+| GitHub | [`mas/github.py`](mas/github.py) | Issues → items, verdicts → comments and closed issues |
+
+## What you see
+
+### The live view
+
+`mas run` draws it in your terminal. `mas watch` draws the same thing from any other process that shares the board.
+
+![Live view with four workers in flight, leases counting down, and the gate verifying results](docs/assets/live-view.png)
+
+- **Header**: the whole configuration, including lease, heartbeat, budgets, backoff curve and escalation tiers.
+- **Board**: one row per item, with its status, attempt, worker and model, and lease. The ♥ lights on every heartbeat.
+- **Workers in flight**: each live worker's current tool call, elapsed time and tool-call count.
+- **Event log**: every board write as it happens, coloured by subsystem.
+
+Output that isn't a terminal (CI, `| tee`) switches to plain log lines. Force that with `--plain`, and hide tool calls with `--quiet`.
+
+### A wrong answer, caught by the gate
+
+`mas events --item <id>` is one item's history. Here the worker claims success, the gate rejects it, and the retry goes to the next model up.
+
+![Event history of one item: rejected by the gate although the worker claimed success, then escalated, verified and landed](docs/assets/events-rejected.png)
+
+### A failure, parked with its evidence
+
+`mas show <id>` has the check, the verdict, the history and the path of the failed worktree, which is kept for you to inspect. `mas unpark <id>` puts the item back on the board.
+
+![Details of a parked item, including the verdict and the kept compartment](docs/assets/show-parked.png)
+
+### The whole board
+
+![Output of mas status: 13 items done and one parked](docs/assets/status.png)
+
+<details>
+<summary><strong>All commands</strong></summary>
+
+| Command | What it does |
+|---|---|
+| `mas init` | Create `.mas/` in a project |
+| `mas add` | Put one item on the board |
+| `mas fanout N` | Put N independent copies of an item on the board |
+| `mas plan "goal"` | Ask a model to split a goal into items |
+| `mas import-issues owner/repo` | Turn GitHub issues into items |
+| `mas run` | Run the orchestrator |
+| `mas watch` | Live view, read-only |
+| `mas status` · `show` · `events` · `dashboard` · `lessons` | Inspect the board |
+| `mas edit` | Change an item's contract; the change is logged |
+| `mas approve` · `unpark` | Decide on an item that waits for a person |
+| `mas harnesses` | List worker kinds, or add one |
+| `mas supervise` | Keep `mas run --forever` alive |
+| `mas demo list` · `run` | The demos |
+
+</details>
+
+## Your own tasks
+
+An item is four decisions: **the cut** (what one item covers), **the contract** (`--brief` and `--merge`), **the check**
+(`--check`), and **the view** (what lands and what is logged).
+
+There are three ways to fill the board:
+
+```bash
+mas add "Title" --brief "…" --check "cmd:…" --merge path/to/file   # one item by hand
+mas plan "Plan a 10-day trip from Israel to Japan" --n 8           # a model splits a goal
+mas import-issues owner/repo                                       # GitHub issues become items
+```
+
+[One goal, end to end](docs/journey-trip.md) follows that trip plan from a single sentence to landed files, with the prompt,
+the JSON, the board rows and the git history from the real run.
+
+<details>
+<summary><strong>Options for <code>mas add</code></strong></summary>
+
+| Option | Meaning |
+|---|---|
+| `--brief`, `--brief-file`, stdin | Everything the worker needs to know. In a script, always pass one: without it, `mas add` reads stdin |
+| `--id` | A readable id for other items to depend on; random if you leave it out |
+| `--check` | `cmd:<shell>`, `schema:<path>` with `--schema file`, `human` or `none` |
+| `--merge` | A file allowed to land on main; repeatable |
+| `--worker`, `--model` | Pin a worker kind or a model. A pinned model applies to the first attempt; retries escalate |
+| `--depends-on` | Item ids or globs. The item is claimable once they are all done |
+| `--deps done\|settled` | `settled` also accepts parked dependencies |
+| `--priority`, `--max-attempts`, `--meta k=v` | Ordering, breaker limit, extra metadata |
+
+</details>
+
+<details>
+<summary><strong>Example: eight independent reviewers, one adjudicator, one script</strong></summary>
+
+Demo 4 ("many eyes") written by hand. The demos only call the board API, so anything they do is available from the command line.
+
+Run `mas init` in your project, then describe the scoring script as a worker in `.mas/config.json`. Any script can be one:
+
+```json
+"harnesses": { "tally": { "cmd": ["python", "my_tally.py", "{cwd}"] } }
+```
+
+Then fill the board:
+
+```bash
 # 8 independent reviewers — the bulkhead pattern. {i} {n} {kind} {id} {persona} {slug} are substituted.
 mas fanout 8 "Review PR #207 as {persona}" --fleet claude,codex --slug review \
   --persona "a skeptical maintainer" --persona "a security auditor" \
@@ -200,80 +184,149 @@ mas fanout 8 "Review PR #207 as {persona}" --fleet claude,codex --slug review \
   --check "schema:votes/{id}.json" --merge "votes/{id}.json"
 
 # one adjudicator, on a stronger model, once every review has settled (done or parked)
-mas add "Consolidate the reviews" --worker claude --model sonnet --brief-file consolidate.md \
+mas add "Consolidate the reviews" --id consolidate --worker claude --model sonnet --brief-file consolidate.md \
   --check schema:final.json --schema consolidated.schema.json --merge final.json \
   --depends-on 'review-*' --deps settled
 
-# a deterministic step as a worker: any script is a harness
-mas harnesses add tally --cmd python my_tally.py "{cwd}"     # (or edit .mas/config.json)
-mas add "Tally" --worker tally --check "cmd:test -s result/summary.md" --merge result/summary.md \
-  --depends-on 'review-*,consolidate-the-reviews' --deps settled
+# a deterministic step as a worker: the script from the config above
+mas add "Tally" --worker tally --brief "Score the reviews" --check "cmd:test -s result/summary.md" --merge result/summary.md \
+  --depends-on 'review-*,consolidate' --deps settled
 
-mas run                                 # or: mas run --workers claude,codex,tally
+mas run --workers claude,codex,tally
 ```
 
-`mas add` takes `--brief`/`--brief-file`/stdin, `--check` (`cmd:` · `schema:` + `--schema file` · `human` ·
-`none`), `--merge` (repeatable), `--worker` (built-in or any configured harness), `--model`,
-`--depends-on` (ids or globs), `--deps done|settled`, `--priority`, `--max-attempts`, `--meta k=v`.
-`mas plan "goal"` asks a model to decompose a goal into items; `mas import-issues owner/repo` turns
-GitHub issues into items and mirrors verdicts back.
 
-## Items
+</details>
 
-Items can depend on each other (`depends_on`): an item is claimable only when every dependency is
-`done`. Demo 3 uses it for votes → debate → tally. An item's `meta.model` pins a model for that item
-(the adjudicator runs on sonnet while the votes run on haiku). A pinned model applies to the first attempt; retries escalate through the kind's tiers.
+<details>
+<summary><strong>Items that spawn items</strong></summary>
 
-An item is the four decisions: **the cut** (one item), **the contract** (`brief`, `merge_paths`),
-**the check** (`cmd:…`, `schema:…`, `human`), **the view** (what lands and what's logged).
+An item whose `meta.spawn` names a JSON file it landed (a planner's `PLAN.json`, a reviewer's
+`REVIEW.json`) puts that file's entries on the board when it finishes — before it is marked done, so a
+`run_last` scorer cannot slip in between. Entries need `title`, `brief`, `check`; `id`, `merge_paths`,
+`worker`, `model`, `depends_on` (by raw id, prefixed id, or title) are optional and `defaults` fill the
+rest. Templates under `after` are added with `depends_on` = the whole batch, which is how a review
+follows the doers and a final review follows the fixes. Bad entries are skipped and logged; nothing a
+model writes is trusted past the schema. A `run_last` item (a deterministic scorer, say) is claimable only
+when everything else has settled.
 
-```
-mas add "Fix failing tests in src/lru.py" \
-  --brief "Tests in tests/test_lru.py define correct LRU behaviour…" \
-  --check "cmd:python -m pytest tests/test_lru.py -q" --merge src/lru.py --worker codex
-```
+</details>
 
-## Workers: requirements
+## Workers
 
-- `claude` — Claude Code CLI on PATH, logged in (or `ANTHROPIC_API_KEY`). The item's check command is auto-allowed so the worker can self-verify.
-- `codex` — Codex CLI ≥ 0.150 on PATH, logged in (`codex exec --sandbox workspace-write --json --ephemeral`).
-  Workers run with `codex_overrides` (default: reasoning effort `high`, personal MCP servers disabled; demo 2 uses `medium`).
-- `api` — `ANTHROPIC_API_KEY` in the environment; a harness-free tool loop (cheapest per task).
-- `gemini` — `GEMINI_API_KEY` in the environment (`pip install google-genai`); the same tool loop on Gemini
-  function calling. Default tiers `gemini-2.5-flash` → `gemini-2.5-pro`; the 3.5 Flash family works too
-  (cost is estimated only for models with a known list price; tokens are always reported). Measured:
-  a demo-1 fix in ~9 s for ~$0.005 on 2.5-flash.
-- `openai` — `OPENAI_API_KEY` in the environment (`openai>=2`); a Responses API tool loop with exact token and
-  estimated list-price accounting. Set `openai_advisor_model` to expose the bounded, read-only `ask_advisor` tool;
-  `openai_min_advice_calls` can enforce a pre-edit consultation, and a package-owned adviser context file can supply
-  information unavailable to the executor. Demo 5 uses all three. The default OpenAI tiers are GPT-5.4 Mini → GPT-5.5.
-
-## Reliability behaviour
-
-- a worker dies → its lease expires → the item reopens → another worker takes it (as the next attempt, in a fresh compartment)
-- a worker is stuck → its attempt hits the turn/time budget → rejected → retried with a stronger model
-- an item fails `max_attempts` times → **parked** with evidence (`mas show <id>`) → `mas unpark <id>`;
-  a lease that expires on the final attempt parks too — nothing is ever re-queued past `max_attempts`
-- a worker "finishes" after losing its lease → its verified files still land (idempotent), but the board is left
-  to the attempt that now owns the item (`done_without_lease` in the log)
-- **Ctrl-C / SIGTERM** is a graceful stop: live workers are killed (whole process groups), their leases are handed
-  back with the attempt refunded, `mas run` exits 130, and the next run continues immediately
-- **SIGKILL / power cut** is fine too: every state change is a board write — rerun and the leases expire
-- heartbeats renew leases at ≤ lease/3, so a healthy worker never loses its item
-- `mas supervise` restarts `mas run --forever`; `--install-launchd` writes a LaunchAgent
-
-## Verified (2026-09-03, real workers)
-
-| test | result |
+| Kind | What it needs |
 |---|---|
-| demo, 4 Claude workers (Haiku, escalation to Sonnet) | 8/8 verified and committed in 2m24s, ≈$0.78 |
-| circuit breaker (`cmd:exit 1` check) | attempt 1 haiku rejected → backoff → attempt 2 sonnet rejected → parked with evidence → `mas unpark` |
-| crash: SIGKILL mid-run, rerun | leased items expired and were retaken; 8/8, 42 tests green; no spurious lease loss while alive |
-| mixed fleet `--workers claude,api` | round-robin dispatch, both items verified, ≈$0.09 |
-| GitHub layer (`mas import-issues`, `--github`) | issue → item → verified → issue closed with the verdict comment |
-| Codex worker (codex-cli 0.153, `--sandbox workspace-write --json`) | item verified, landed and committed in 32s; tool calls streamed live |
-| `mas demo run 2` — mixed fleet Claude + Codex, same repo | 8/8 first attempt in 81s, 4 items each, both streams of tool calls live, both landing verified commits on one main |
-| `mas demo run 4` — many eyes, 4 planted bugs, Claude + Codex | 10/10 items first attempt in 8m38s, ≈$1.41. Every one of the 8 reviewers found all 4 planted bugs (recall 100% for a single reviewer, so this PR did not separate one view from many). The value showed up elsewhere: 5/8 flagged the checked-in webhook secret, 4/8 found an unplanted idempotency-key bug in renewals, 2/8 an API-contract bug; the sonnet adjudicator kept 7 findings and dropped 1 unreachable one |
-| `mas demo run 3` — debate or vote on a PR with no tests | 4 Claude reviewers independently found the planted cache-key leak (4/4, all "critical"); the sonnet adjudicator agreed with all four; the tally script landed the scorecard. Codex's backend returned 404 for the whole run, so its 4 votes tripped the breaker with evidence and the debate/tally proceeded on the settled votes |
-| `mas demo run 6` — deterministic recovery chaos | 18/18 recovery patterns proven from SQLite evidence in about 21 seconds at zero API cost; 13 items done, one intentionally parked after its breaker opened |
-| unit tests, no LLM | `python -m pytest tests/test_mas.py -q` — exclusive claims, leases, breaker, release, idempotent merge, fake-worker orchestrator runs, API loops, demo wiring, gate, escalation, crash-resume, graceful stop |
+| `claude` | Claude Code CLI on PATH, logged in (or `ANTHROPIC_API_KEY`). The item's check command is auto-allowed, so the worker can test itself |
+| `codex` | Codex CLI ≥ 0.150 on PATH, logged in. Runs sandboxed to its worktree, with your personal MCP servers disabled |
+| `api` | `ANTHROPIC_API_KEY`. A harness-free tool loop, the cheapest per task |
+| `gemini` | `GEMINI_API_KEY`. The same loop on Gemini function calling; `gemini-2.5-flash` → `gemini-2.5-pro` by default |
+| `openai` | `OPENAI_API_KEY`. A Responses API loop with exact token counts and an optional read-only adviser model |
+
+Run one kind or a mix with `mas run --workers claude,codex`. Each kind has model tiers, and a retry moves up a tier.
+
+### Bring any other agent
+
+A CLI qualifies if it runs non-interactively, accepts a prompt, works in a given directory and exits. Enable a preset:
+
+```bash
+mas harnesses                 # built-ins, configured harnesses, presets
+mas harnesses add hermes      # also: gemini, opencode, aider
+mas run --workers claude,codex,hermes
+```
+
+Or describe your own in `.mas/config.json`:
+
+```json
+"harnesses": {
+  "mybot": { "cmd": ["mybot", "--headless", "--prompt", "{prompt}", "--model", "{model}"],
+             "prompt_via": "arg", "summary": "stdout_tail", "activity": "lines" } },
+"models":    { "mybot": ["small-model", "big-model"] }
+```
+
+<details>
+<summary><strong>Harness and API worker details</strong></summary>
+
+The whole contract, from `workers.py`:
+
+```
+run(prompt, cwd, model, max_turns, timeout_s, on_activity) -> WorkerResult
+```
+
+- **Placeholders**: `{prompt}` `{prompt_file}` `{cwd}` `{model}` `{max_turns}` `{out_file}`. The prompt can go in as an
+  argument, on stdin, or as a file.
+- **Summary**: comes from the stdout tail or a file the harness writes.
+- **Activity**: turns stdout, or a field of its JSONL events, into live tool-call lines in the view.
+- **Codex**: runs as `codex exec --sandbox workspace-write --json --ephemeral` with `codex_overrides` (default: reasoning
+  effort `high`, no personal MCP servers; demo 2 uses `medium`).
+- **Gemini**: the 3.5 Flash family works too. Cost is estimated only for models with a known list price; tokens are always
+  reported. Measured: a demo-1 fix in about 9 s for about $0.005 on 2.5-flash.
+- **OpenAI**: default tiers are GPT-5.4 Mini → GPT-5.5, with estimated list-price accounting. Set `openai_advisor_model` to
+  expose the bounded, read-only `ask_advisor` tool. `openai_min_advice_calls` can enforce a consultation before the first
+  edit, and a package-owned adviser context file can supply information the executor doesn't have. Demo 5 uses all three.
+
+The board is an interface too (claim, heartbeat, complete, fail, expire, log), with SQLite as the reference implementation
+and GitHub Issues as a mirror.
+
+</details>
+
+## Demos
+
+| Run | What it shows | Needs |
+|---|---|---|
+| `mas demo run 1` | One fleet: 4 Claude workers fix 8 buggy modules | `claude` |
+| `mas demo run 2` | Mixed fleet: Claude and Codex share one repo, 4 items each | `claude`, `codex` |
+| `mas demo run 3` | Debate or vote: 8 reviewers vote on a PR that has no tests, one adjudicator debates, a script tallies | `claude`, `codex` |
+| `mas demo run 4` | Many eyes: 4 planted bugs, one reviewer vs majority vs union vs debate | `claude`, `codex` |
+| `mas demo run 5` | Advice as context: a small model alone, with the context, with an adviser, and a large model alone | `OPENAI_API_KEY` |
+| `mas demo run 6` | Recovery: dead lease, bad output, crash, timeout, retries, breaker, evidence report | nothing |
+
+Demos 3 and 4 also run without Codex: add `--fleet claude`. The setup of demos 5 and 6 is in [docs/demos.md](docs/demos.md).
+
+> [!WARNING]
+> A demo run resets its directory, `~/mas-demo` by default. Pass `--dir` to use another one.
+
+## Reliability
+
+| When this happens | `mas` does this |
+|---|---|
+| A worker dies | Its lease expires, the item reopens, and another worker takes it in a fresh worktree |
+| A worker hangs | The attempt hits its turn or time budget, is rejected, and is retried with a stronger model |
+| An item keeps failing | It parks after `max_attempts` with its evidence, and is never re-queued past that limit |
+| A worker finishes after losing its lease | Its verified files still land (landing is idempotent), but the newer attempt keeps the item |
+| Ctrl-C or SIGTERM | Workers are stopped, leases handed back, attempts refunded. The next `mas run` continues at once |
+| SIGKILL or a power cut | Every state change is already on the board. Run again, and the leases expire |
+
+Heartbeats renew a lease at least three times before it would expire, so a healthy worker never loses its item.
+`mas supervise` restarts `mas run --forever`, and `--install-launchd` writes a macOS LaunchAgent for it.
+
+## Results
+
+| Experiment | Result |
+|---|---|
+| Demo 1, 4 Claude workers | 8/8 verified and committed in 2m24s, about $0.78 |
+| Demo 2, Claude + Codex | 8/8 on the first attempt in 81 s |
+| Demo 4, 8 reviewers | Every reviewer found all 4 planted bugs; 4 of 8 also found a real one nobody planted |
+| Demo 6, injected faults | 18/18 recovery patterns in about 21 s, $0 |
+| One agent vs a team, same small spec | One Sonnet: 44/44 in 6 min for $1.69. Planner plus doers: 42/44 in 64 min for $9.82 |
+
+That last row matters as much as the others. Splitting work pays when the work breaks a limit: the context window, a crash,
+or a backlog. A task that fits one window is cheaper with N = 1.
+
+[FINDINGS.md](FINDINGS.md) has every experiment and what it taught us. [docs/demos.md](docs/demos.md) has the verification record.
+
+## Repository
+
+| Path | Contents |
+|---|---|
+| [`mas/`](mas) | The tool and its demos |
+| [`tests/`](tests) | 42 tests with fake workers, so nothing depends on a model |
+| [`docs/`](docs) | The [website](https://macetenth.github.io/mas/), demo details and the trip walkthrough |
+| [`bench/`](bench/harness) | The single-agent vs swarm benchmark harness |
+| [`lecture/`](lecture) | Source of the lecture decks behind the project |
+| [`video/`](video) | Source of the explainer video |
+
+Run the tests, with no LLM calls:
+
+```bash
+pip install pytest && python -m pytest tests/test_mas.py -q
+```
